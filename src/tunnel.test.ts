@@ -495,6 +495,17 @@ describe('Traforo Tunnel Integration', () => {
     )
 
     test(
+      'client IP is appended to X-Forwarded-For',
+      async () => {
+        const res = await fetch(`${tunnelUrl}/echo`)
+
+        const data = (await res.json()) as { headers: Record<string, string> }
+        expect(data.headers['x-forwarded-for']).toBeTruthy()
+      },
+      TEST_TIMEOUT,
+    )
+
+    test(
       'PUT request with body',
       async () => {
         const body = JSON.stringify({ update: 'data' })

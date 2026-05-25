@@ -25,6 +25,7 @@ import type {
   WsClosedMessage,
   WsErrorMessage,
 } from './types.js'
+import { appendClientIpToForwardedFor } from './forwarded-for.js'
 
 type TunnelClientOptions = {
   /** Local port to proxy to */
@@ -323,6 +324,10 @@ export class TunnelClient {
       if (!msg.headers['x-forwarded-proto']) {
         msg.headers['x-forwarded-proto'] = tunnelUrl.protocol.replace(':', '')
       }
+      appendClientIpToForwardedFor(
+        msg.headers,
+        msg.headers['cf-connecting-ip'] ?? msg.headers['CF-Connecting-IP'],
+      )
 
       // Make local request
       const res = await fetch(url, {
