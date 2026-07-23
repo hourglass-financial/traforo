@@ -7,7 +7,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@hono/node-server": "^1.19.9",
+    "@hono/node-server": "^2.0.10",
     "@react-router/dev": "^7.13.0",
     "@react-router/node": "^7.13.0",
     "@sveltejs/adapter-auto": "^7.0.1",
