@@ -1,4 +1,5 @@
 import crypto from 'node:crypto'
+import { stripVTControlCharacters } from 'node:util'
 import { exec, spawn, type ChildProcess } from 'node:child_process'
 // NOTE: We intentionally use spawn (not spawnSync) for child processes and
 // forward SIGINT/SIGTERM/SIGHUP to the child, waiting for it to exit before
@@ -58,35 +59,46 @@ export type RunTunnelOptions = {
   kill?: boolean
 }
 
-const LOCAL_PORT_PATTERNS = [
-  /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]):(\d{1,5})/i,
-  /\blistening(?:\s+at|\s+on)?\s+(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]):(\d{1,5})/i,
-  /\bport\s+(\d{1,5})\b/i,
-]
+// Only match lines containing a local URL (host:port). This avoids false
+// positives from noisy lines like "Port 5173 is in use" or "Default
+// inspector port 9229 not available" that mention a port number without
+// an actual URL. Every modern dev server prints a URL with at least
+// `localhost:PORT` or `127.0.0.1:PORT`.
+const LOCAL_PORT_PATTERN =
+  /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::\]):(\d{1,5})/i
 
-// Lines matching these patterns are noise from debug/inspector/profiler
-// output, not dev server "ready" messages. Skip them to avoid detecting
-// the wrong port (e.g. "Default inspector port 9229 not available").
-// Patterns are intentionally specific to avoid false negatives on
-// legitimate lines like "Debug server listening on http://localhost:4173".
+// Lines matching these patterns are noise from debug/inspector output,
+// not dev server "ready" messages. These lines can contain bare
+// host:port strings (e.g. ws://127.0.0.1:9229) that would otherwise
+// match LOCAL_PORT_PATTERN.
 const IGNORED_LINE_PATTERNS = [
-  /\binspector\b.*\bport\b/i,
   /\bdebugger (?:listening|attached)\b/i,
   /\bdevtools listening\b/i,
-  /\bcpu[- ]?prof\b/i,
 ]
 
+// Strip ANSI escape sequences (colors, cursor movement, etc.) so they
+// don't break regex matching. Dev servers like Vite embed ANSI codes
+// inside URLs (e.g. coloring the port number separately), which splits
+// the URL string and prevents the port regex from matching.
+// Uses Node's built-in stripVTControlCharacters which handles all
+// terminal escape forms: SGR, private CSI, OSC hyperlinks, charset
+// designate sequences, and C1 control codes.
+export function stripAnsi(text: string): string {
+  return stripVTControlCharacters(text)
+}
+
 export function detectPortFromText(text: string): number | null {
+  // Strip ANSI escape codes first — dev servers like Vite embed color
+  // codes inside URLs which breaks the port regex.
+  const clean = stripAnsi(text)
   // Process line by line so we can skip noisy lines before pattern-matching.
-  const lines = text.split('\n')
+  const lines = clean.split('\n')
   for (const line of lines) {
     if (IGNORED_LINE_PATTERNS.some((p) => p.test(line))) continue
-    for (const pattern of LOCAL_PORT_PATTERNS) {
-      const match = line.match(pattern)
-      const port = Number(match?.[1])
-      if (port >= 1 && port <= 65535) {
-        return port
-      }
+    const match = line.match(LOCAL_PORT_PATTERN)
+    const port = Number(match?.[1])
+    if (port >= 1 && port <= 65535) {
+      return port
     }
   }
   return null
@@ -99,7 +111,7 @@ export function detectPortFromText(text: string): number | null {
 async function waitForPort(
   port: number,
   host = 'localhost',
-  timeoutMs = 60_000,
+  timeoutMs = 30_000,
 ): Promise<void> {
   const start = Date.now()
   const checkInterval = 500
@@ -107,7 +119,12 @@ async function waitForPort(
   return new Promise((resolve, reject) => {
     const check = () => {
       if (Date.now() - start > timeoutMs) {
-        reject(new Error(`Timeout waiting for port ${port} to be available`))
+        reject(
+          new Error(
+            `Timed out after ${timeoutMs / 1000}s waiting for port ${port} to accept connections.\n` +
+              `Make sure the server is starting correctly and listening on ${host}:${port}.`,
+          ),
+        )
         return
       }
 
@@ -132,7 +149,7 @@ async function waitForPort(
 
 async function detectPortFromProcessOutput(
   child: ChildProcess,
-  timeoutMs = 60_000,
+  timeoutMs = 30_000,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -172,7 +189,13 @@ async function detectPortFromProcessOutput(
     }
 
     const handleExit = (code: number | null) => {
-      fail(new Error(`Command exited with code ${code} before a local port was detected`))
+      fail(
+        new Error(
+          `Command exited with code ${code} before a local port was detected.\n` +
+            `If your server prints the port in an unusual format, use --port to specify it explicitly:\n` +
+            `  traforo -p <port> -- <command>`,
+        ),
+      )
     }
 
     const handleError = (error: Error) => {
@@ -191,7 +214,13 @@ async function detectPortFromProcessOutput(
     child.stderr?.on('data', onStderr)
 
     const timeout = setTimeout(() => {
-      fail(new Error('Timeout waiting for command output to reveal a local port'))
+      fail(
+        new Error(
+          `Timed out after ${timeoutMs / 1000}s waiting for command output to reveal a local port.\n` +
+            `If your server doesn't print a localhost URL, use --port to specify it explicitly:\n` +
+            `  traforo -p <port> -- <command>`,
+        ),
+      )
     }, timeoutMs)
 
     child.on('exit', handleExit)
@@ -443,7 +472,8 @@ export async function runTunnel(options: RunTunnelOptions): Promise<void> {
   }
 
   // Compute tunnel URL early so it can be injected into the child env
-  const baseDomain = options.baseDomain || 'traforo.dev'
+  const baseDomain =
+    options.baseDomain || process.env.TRAFORO_BASE_DOMAIN || 'traforo.dev'
   const tunnelUrl = `https://${tunnelId}-tunnel.${baseDomain}`
 
   // If command provided, spawn child process with PORT env
@@ -574,10 +604,9 @@ export async function runTunnel(options: RunTunnelOptions): Promise<void> {
       startedAt: new Date().toISOString(),
     })
   } catch (err) {
-    console.error(
-      'Failed to connect:',
-      err instanceof Error ? err.message : String(err),
-    )
+    const errMsg = err instanceof Error ? err.message : String(err)
+    console.error(`Failed to connect to tunnel server: ${errMsg}`)
+    console.error(`Check your internet connection and try again.`)
     await killChild()
     process.exit(1)
   }

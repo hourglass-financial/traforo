@@ -32,7 +32,7 @@ type TunnelClientOptions = {
   localPort: number
   /** Local host (default: localhost) */
   localHost?: string
-  /** Base domain for tunnel URLs (default: kimaki.dev) */
+  /** Base domain for tunnel URLs (default: traforo.dev, override with TRAFORO_BASE_DOMAIN env) */
   baseDomain?: string
   /** Tunnel server URL (default: wss://{tunnelId}-tunnel.{baseDomain}) */
   serverUrl?: string
@@ -100,7 +100,8 @@ export class TunnelClient {
   private pingInterval: ReturnType<typeof setInterval> | null = null
 
   constructor(options: TunnelClientOptions) {
-    const baseDomain = options.baseDomain || 'traforo.dev'
+    const baseDomain =
+      options.baseDomain || process.env.TRAFORO_BASE_DOMAIN || 'traforo.dev'
     this.options = {
       localHost: 'localhost',
       baseDomain,
@@ -145,7 +146,12 @@ export class TunnelClient {
           try {
             this.ws?.close()
           } catch {}
-          reject(new Error('Timed out waiting for tunnel acceptance'))
+          reject(
+            new Error(
+              'Timed out waiting for tunnel server to accept the connection.\n' +
+                'The tunnel worker may be unresponsive. Try again or check the deployment status.',
+            ),
+          )
         }
       }, 10_000)
 
@@ -186,7 +192,8 @@ export class TunnelClient {
           this.closed = true
           const err = new Error(
             reasonStr ||
-              `Tunnel ID "${this.options.tunnelId}" is already in use by another client`,
+              `Tunnel ID "${this.options.tunnelId}" is already in use by another client.\n` +
+              `Use a different --tunnel-id or omit -t to get a random ID.`,
           )
           if (!accepted) {
             reject(err)
