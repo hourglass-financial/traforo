@@ -25,6 +25,7 @@ import type {
   WsClosedMessage,
   WsErrorMessage,
 } from './types.js'
+import { appendClientIpToForwardedFor } from './forwarded-for.js'
 
 // Cloudflare-specific types
 export type Env = {
@@ -627,6 +628,7 @@ export class Tunnel {
         headers[key] = value
       }
     })
+    appendClientIpToForwardedFor(headers, req.headers.get('CF-Connecting-IP') ?? undefined)
 
     // Send request to local client
     const message: HttpRequestMessage = {
